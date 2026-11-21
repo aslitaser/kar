@@ -1,0 +1,59 @@
+# From the repository root:
+# limactl start --name=kar-spike --param repo="$PWD" dev/lima.yaml
+vmType: vz
+arch: aarch64
+nestedVirtualization: true
+cpus: 6
+memory: 8GiB
+disk: 60GiB
+
+images:
+  - location: https://cloud-images.ubuntu.com/releases/noble/release-20261017/ubuntu-24.04-server-cloudimg-arm64.img
+    arch: aarch64
+    digest: sha256:50e24e1fb79e89116e939d90aa7738f7af48c442fa1bc2510131e0b39c50348e
+
+param:
+  repo: ""
+mountType: virtiofs
+mounts:
+  - location: "{{.Param.repo}}"
+    mountPoint: /work/kar
+    writable: true
+containerd:
+  system: false
+  user: false
+portForwards:
+  - guestIP: "0.0.0.0"
+    proto: any
+    ignore: true
+
+provision:
+  - mode: system
+    script: |
+      #!/bin/sh
+      set -eu
+      python3 - <<'PY'
+      import fcntl
+      import os
+      with open("/dev/kvm", "r+b", buffering=0) as kvm:
+          version = fcntl.ioctl(kvm, 0xAE00, 0)  # KVM_GET_API_VERSION
+          if version != 12:
+              raise RuntimeError(f"unexpected KVM API version {version}")
+          vm = fcntl.ioctl(kvm, 0xAE01, 0)       # KVM_CREATE_VM
+          os.close(vm)
+          print(f"KVM API {version}, created and closed a VM")
+      PY
+      if [ ! -x /nix/var/nix/profiles/default/bin/nix ]; then
+        tmp=$(mktemp -d)
+        trap 'rm -r "$tmp"' EXIT
+        curl --fail --location --retry 3 --output "$tmp/install" https://releases.nixos.org/nix/nix-2.36.0/install
+        echo "8388dfd4d3c3a0c2dc79f764d453eafcc244255f47c93c1958f4775af22f0353  $tmp/install" | sha256sum -c -
+        echo 'experimental-features = nix-command flakes' > "$tmp/nix.conf"
+        sudo -H sh "$tmp/install" --daemon --yes --no-channel-add --nix-extra-conf-file "$tmp/nix.conf"
+      fi
+probes:
+  - mode: readiness
+    description: Nix daemon
+    script: |
+      #!/bin/sh
+      /nix/var/nix/profiles/default/bin/nix store info >/dev/null
